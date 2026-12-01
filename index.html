@@ -259,6 +259,29 @@
   .speaking-badge.on { opacity: 1; animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .4; } }
 
+  /* 词条点读预览：解析结果逐条列出，右侧 🔊 试听该条实际播报的发音 */
+  .word-preview {
+    display: none;
+    margin: 6px 0 2px;
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid #E5E0FA;
+    border-radius: 10px;
+    padding: 4px;
+    background: #FBFAFF;
+  }
+  .pv-item { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 8px; font-size: 15px; }
+  .pv-item:nth-child(odd) { background: #F5F3FF; }
+  .pv-word { flex: 1; word-break: break-all; }
+  .pv-zh { color: #999; font-size: 13px; margin-left: 6px; }
+  .pv-py { color: #6C5CE7; font-size: 12px; margin-left: 4px; }
+  .pv-say {
+    flex: none; border: none; background: transparent; cursor: pointer;
+    font-size: 15px; padding: 2px 8px; border-radius: 8px; color: #6C5CE7; line-height: 1.4;
+  }
+  .pv-say:active { background: #E5E0FA; }
+  .pv-more { color: #999; font-size: 13px; text-align: center; padding: 4px; }
+
   .peek-btn {
     margin-top: 8px;
     border: 2px dashed #DDD6FE;
@@ -570,6 +593,7 @@
       <h2 id="inputCardTitle">📝 本次默写的单词</h2>
       <textarea id="wordInput" placeholder="每行一条，英文 + 空格 + 中文释义（中文可省略），例如：&#10;apple 苹果&#10;look at 看一看&#10;you're=you are 你是&#10;What is your name? 你叫什么名字？&#10;&#10;单词、词组、句子都可以"></textarea>
       <div class="hint"><span id="inputHintText">支持单词 / 词组 / 句子：英文在前，中文释义在后（可选）。</span>当前共 <b id="wordCount">0</b> 条。<span id="typeBadge" class="type-badge"></span></div>
+      <div class="word-preview" id="wordPreview"></div>
 
       <div class="list-tools">
         <input id="listNameInput" placeholder="列表名，如：三年级上册U1">
@@ -1145,6 +1169,7 @@
   function refreshCount() {
     var entries = parseEntries($('wordInput').value);
     $('wordCount').textContent = entries.length;
+    renderWordPreview(entries);
     // 内容类型变化时：该类型有历史设置就自动套用，没有则把当前设置记为它的初始值
     var newType = typeFromName(currentListName) || detectContentType(entries);
     if (newType !== state.contentType) {
@@ -1163,6 +1188,67 @@
       }
     }
   }
+  // 词条点读预览：把解析结果逐条列出，点 🔊 试听该条实际播报的发音。
+  // 语文模式的试听与默写流程走完全同一套读音（手动拼音注释 > 多音字校正表 > 原文），
+  // 录入时就能确认多音字读得对不对、要不要加「长（zhǎng）」这类标注，不必先进默写流程。
+  var PV_MAX = 300;
+  function renderWordPreview(entries) {
+    var box = $('wordPreview');
+    box.textContent = '';
+    if (!entries.length) { box.style.display = 'none'; return; }
+    var n = Math.min(entries.length, PV_MAX);
+    for (var i = 0; i < n; i++) {
+      var e = entries[i];
+      if (typeof e === 'string') e = { en: e, zh: '' }; // 兼容旧版字符串格式
+      var item = document.createElement('div');
+      item.className = 'pv-item';
+      var w = document.createElement('span');
+      w.className = 'pv-word';
+      w.textContent = e.en;
+      if (appMode === 'zh' && e.py) {
+        var py = document.createElement('span');
+        py.className = 'pv-py';
+        py.textContent = '（' + e.py + '）';
+        w.appendChild(py);
+      }
+      if (e.zh) {
+        var zh = document.createElement('span');
+        zh.className = 'pv-zh';
+        zh.textContent = e.zh;
+        w.appendChild(zh);
+      }
+      item.appendChild(w);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pv-say';
+      btn.textContent = '🔊';
+      btn.title = '试听发音';
+      btn.dataset.i = i;
+      item.appendChild(btn);
+      box.appendChild(item);
+    }
+    if (entries.length > PV_MAX) {
+      var more = document.createElement('div');
+      more.className = 'pv-more';
+      more.textContent = '…还有 ' + (entries.length - PV_MAX) + ' 条未显示';
+      box.appendChild(more);
+    }
+    box.style.display = 'block';
+  }
+
+  $('wordPreview').addEventListener('click', function (ev) {
+    var btn = ev.target.closest('.pv-say');
+    if (!btn) return;
+    if (!synth) { updateVoiceWarn(); return; }
+    var entries = parseEntries($('wordInput').value);
+    var e = entries[+btn.dataset.i];
+    if (!e) return;
+    if (typeof e === 'string') e = { en: e, zh: '' };
+    stopSpeech(); // 打断上一条试听（按钮只在设置页可见，不会影响默写流程）
+    if (appMode === 'zh') speak(readingText(e), 'zh'); // 与默写完全一致的读音
+    else speak(e.en, 'en');
+  });
+
   $('wordInput').addEventListener('input', function () {
     currentListName = ''; // 手动修改内容后，不再关联原列表名
     refreshCount();
