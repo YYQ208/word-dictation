@@ -627,6 +627,15 @@
         </div>
         <div class="hint" id="broadcastHint" style="margin:-4px 0 4px;">英文：听发音写单词 ｜ 中文：听释义写单词（需单词带中文）</div>
 
+        <div class="setting-row" id="enTTSRow">
+          <span class="label">英语发音</span>
+          <div class="seg" id="enTTSSeg">
+            <button type="button" data-v="online" class="active">🌐 在线优先</button>
+            <button type="button" data-v="system">📻 系统语音</button>
+          </div>
+        </div>
+        <div class="hint" id="enTTSHint" style="margin:-4px 0 4px;">在线：真人感神经语音，缩写 / 人名 / 整句读法自然 ｜ 加载失败自动回退系统语音</div>
+
         <div class="setting-row" id="polyRow">
           <span class="label">多音字校正</span>
           <div class="seg" id="polySeg">
@@ -756,6 +765,7 @@
     idx: 0,             // 当前播到 playOrder 的第几个
     broadcast: 'en',    // en=报英文写英文 | zh=报中文写英文
     polyFix: true,      // 语文模式：朗读时自动纠正多音字
+    enTTS: 'online',    // 英语发音：online=在线神经语音优先（失败自动回退系统语音）| system=仅系统语音
     order: 'seq',       // seq | random
     repeat: 1,
     repeatGap: 2,       // 遍与遍之间的间隔（秒）
@@ -925,13 +935,14 @@
   // 当前正在发声的那一条（用于「真暂停 / 续播」）
   var currentSpeech = null;
 
-  // 打断当前播报：作废旧语音的全部回调/重试/看门狗，再取消发声
+  // 打断当前播报：作废旧语音的全部回调/重试/看门狗，再取消发声（含在线 audio）
   function stopSpeech() {
     speakEpoch++;
     clearTimer();
     state.waitFn = null;
     state.waitRemain = 0;
     currentSpeech = null;
+    if (enAudio) { try { enAudio.pause(); } catch (e) {} enAudio = null; }
     if (synth) synth.cancel();
     $('speakingBadge').classList.remove('on');
   }
@@ -1067,6 +1078,88 @@
     }
 
     attemptNext();
+  }
+
+  // ---------------- 英语在线发音（神经网络 TTS） ----------------
+  // 为什么需要：系统本地语音引擎对 I'm / let's 这类缩写的读音不稳定
+  // （"Hi, I'm Sam" 可能听成 "Li in Sam"），而浏览器语音接口不支持 SSML 精细控制。
+  // 在线通道使用与 Google 翻译同款的神经语音，缩写弱读、人名、整句都接近真人。
+  // 设计原则：绝不让默写流程卡死——加载超时/失败立即回退系统语音，且本次会话不再重试。
+  var onlineTtsDown = false; // 本次会话在线通道是否已失败（失败后直接用系统语音，不反复超时）
+  var enAudio = null;        // 正在播放的在线 audio（stopSpeech 需要把它停掉）
+
+  function useOnlineEn() {
+    return state.enTTS !== 'system' && !onlineTtsDown && typeof Audio !== 'undefined';
+  }
+
+  // 在线朗读一条英文。对外接口与 speak 完全一致：epoch 作废、徽标、看门狗、
+  // 暂停/续播句柄、onend 回调，调用方无需关心背后是在线还是系统语音。
+  function speakEnOnline(text, onend) {
+    var myEpoch = speakEpoch;
+    function isStale() { return myEpoch !== speakEpoch; }
+    var finished = false, started = false;
+    var watchdog = null, myHandle = null;
+    var a = new Audio();
+    enAudio = a;
+
+    function cleanup() {
+      if (watchdog) { clearInterval(watchdog); watchdog = null; }
+      if (enAudio === a) enAudio = null;
+    }
+    function finish() {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      if (currentSpeech === myHandle) currentSpeech = null;
+      if (isStale()) return;
+      $('speakingBadge').classList.remove('on');
+      if (onend) onend();
+    }
+    // 在线通道失败：标记停用（本次会话不再重试），本条改走系统语音完成
+    function fallback() {
+      onlineTtsDown = true;
+      if (finished || isStale()) return;
+      finished = true;
+      cleanup();
+      if (currentSpeech === myHandle) currentSpeech = null;
+      speak(text, 'en', onend);
+    }
+
+    try { a.playbackRate = state.rate; } catch (e) {} // 与语速设置一致（0.8 稍慢，利于听写）
+    a.onended = finish;
+    a.onerror = fallback;
+    a.onplaying = function () { started = true; };
+    a.src = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q='
+      + encodeURIComponent(text.slice(0, 200)); // 该接口单条约 200 字符上限
+    $('speakingBadge').classList.add('on');
+    var p = a.play();
+    if (p && p.catch) p.catch(fallback);
+
+    // 对外控制句柄（暂停按钮的「冻结/续播」与系统语音走同一套接口）
+    myHandle = {
+      active: function () { return !finished && !isStale(); },
+      started: function () { return started; },
+      isSpeaking: function () { return !a.paused && !a.ended; },
+      pause: function () { try { a.pause(); } catch (e) {} },
+      resume: function () { try { a.play(); } catch (e) {} },
+      isPaused: function () { return a.paused && !a.ended; }
+    };
+    currentSpeech = myHandle;
+
+    // 看门狗：加载有宽限（6s），整段有绝对上限；超时即回退系统语音
+    var graceMs = 6000;
+    var maxMs = Math.max(12000, text.length * 800 + 8000);
+    var elapsed = 0;
+    watchdog = setInterval(function () {
+      if (finished) return;
+      if (state.paused) return; // 用户暂停期间冻结计时
+      if (isStale()) { finished = true; cleanup(); return; }
+      elapsed += 150;
+      if ((!started && elapsed >= graceMs) || elapsed >= maxMs) {
+        try { a.pause(); } catch (e) {}
+        fallback();
+      }
+    }, 150);
   }
 
   // ---------------- 内容解析（单词 / 词组 / 句子 + 可选中文释义） ----------------
@@ -1246,6 +1339,7 @@
     if (typeof e === 'string') e = { en: e, zh: '' };
     stopSpeech(); // 打断上一条试听（按钮只在设置页可见，不会影响默写流程）
     if (appMode === 'zh') speak(readingText(e), 'zh'); // 与默写完全一致的读音
+    else if (useOnlineEn()) speakEnOnline(enSpeechText(e), null); // 与默写完全一致的在线/系统通道
     else speak(enSpeechText(e), 'en');
   });
 
@@ -1271,6 +1365,7 @@
   bindSeg('orderSeg', function (v) { state.order = v; });
   bindSeg('repeatSeg', function (v) { state.repeat = parseInt(v, 10); });
   bindSeg('polySeg', function (v) { state.polyFix = v === '1'; });
+  bindSeg('enTTSSeg', function (v) { state.enTTS = v; });
 
   // ---------------- 时间 / 语速步进器（− / +） ----------------
   // 语速档位：0.5~1.2，一档一名（不重复），避免"点了没切换"的错觉。
@@ -1386,7 +1481,8 @@
     return {
       broadcast: state.broadcast, order: state.order, repeat: state.repeat,
       repeatGap: state.repeatGap, interval: state.interval, rate: state.rate,
-      polyFix: state.polyFix !== false
+      polyFix: state.polyFix !== false,
+      enTTS: state.enTTS === 'system' ? 'system' : 'online'
     };
   }
   // 手动调整设置后调用：把当前设置保存到当前类型名下
@@ -1418,6 +1514,10 @@
       b.classList.toggle('active', parseInt(b.dataset.v, 10) === state.repeat);
     });
     if (typeof s.polyFix === 'boolean') state.polyFix = s.polyFix;
+    state.enTTS = s.enTTS === 'system' ? 'system' : 'online';
+    document.querySelectorAll('#enTTSSeg button').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.v === state.enTTS);
+    });
     document.querySelectorAll('#polySeg button').forEach(function (b) {
       b.classList.toggle('active', (b.dataset.v === '1') === (state.polyFix !== false));
     });
@@ -1943,43 +2043,14 @@
     return applyPolyTable(s);
   }
 
-  // 常见英文缩写的展开：浏览器语音引擎对 "I'm" 这类缩写的读音极不稳定
-  // （有的读成字母 m / "im" 音 / 糊成一团，如 "Hi, I'm Sam" 听成 "Li in Sam"），
-  // 展开成完整形式后各家引擎的读法一致。只影响朗读文本，不影响屏幕显示的词条。
-  // 同时兼容弯引号 '’'（U+2019）。
-  var EN_CONTRACTIONS = [
-    [/won['’]t/gi, 'will not'], [/can['’]t/gi, 'cannot'],
-    [/i['’]m/gi, 'I am'], [/you['’]re/gi, 'you are'],
-    [/he['’]s/gi, 'he is'], [/she['’]s/gi, 'she is'],
-    [/it['’]s/gi, 'it is'], [/we['’]re/gi, 'we are'], [/they['’]re/gi, 'they are'],
-    [/isn['’]t/gi, 'is not'], [/aren['’]t/gi, 'are not'],
-    [/wasn['’]t/gi, 'was not'], [/weren['’]t/gi, 'were not'],
-    [/don['’]t/gi, 'do not'], [/doesn['’]t/gi, 'does not'], [/didn['’]t/gi, 'did not'],
-    [/couldn['’]t/gi, 'could not'], [/wouldn['’]t/gi, 'would not'], [/shouldn['’]t/gi, 'should not'],
-    [/haven['’]t/gi, 'have not'], [/hasn['’]t/gi, 'has not'], [/hadn['’]t/gi, 'had not'],
-    [/i['’]ve/gi, 'I have'], [/you['’]ve/gi, 'you have'],
-    [/we['’]ve/gi, 'we have'], [/they['’]ve/gi, 'they have'],
-    [/i['’]ll/gi, 'I will'], [/you['’]ll/gi, 'you will'], [/he['’]ll/gi, 'he will'],
-    [/she['’]ll/gi, 'she will'], [/we['’]ll/gi, 'we will'], [/they['’]ll/gi, 'they will'],
-    [/i['’]d/gi, 'I would'], [/you['’]d/gi, 'you would'],
-    [/let['’]s/gi, 'let us'],
-    [/that['’]s/gi, 'that is'], [/there['’]s/gi, 'there is'],
-    [/what['’]s/gi, 'what is'], [/who['’]s/gi, 'who is'], [/here['’]s/gi, 'here is']
-  ];
-  function expandContractions(s) {
-    for (var i = 0; i < EN_CONTRACTIONS.length; i++) {
-      s = s.replace(EN_CONTRACTIONS[i][0], EN_CONTRACTIONS[i][1]);
-    }
-    return s;
-  }
-
-  // 英语词条交给引擎的文本："=" 换成停顿，缩写展开
+  // 英语词条交给引擎的文本："=" 换成停顿（避免读成 "equals"），缩写保持原样：
+  // 在线神经语音能自然读出 I'm / let's 的弱读形式，只有回退到系统语音时才可能读歪。
   function enSpeechText(e) {
-    return expandContractions(e.en.replace(/[=＝]/g, ', '));
+    return e.en.replace(/[=＝]/g, ', ');
   }
 
   // 本次要播报的文本：
-  //  英语模式：报中文读释义，报英文读词条（"=" 换停顿、缩写展开）
+  //  英语模式：报中文读释义，报英文读词条（"=" 换停顿）
   //  语文模式：读词语本身（"=" 换成中文逗号停顿）
   function broadcastText() {
     var e = currentEntry();
@@ -2001,14 +2072,20 @@
   }
 
   // 播一遍当前词条；语文提示语模式同一遍内先播词语、再播提示语
+  // 播一遍当前词条；语文提示语模式同一遍内先播词语、再播提示语
+  // 英语模式按「在线优先」设置选用在线神经语音或系统语音，调用方无感知
   function speakWordThenHint(done) {
     var hint = currentHintText();
-    speak(broadcastText(), broadcastLang(), function () {
+    var after = function () {
       if (!state.playing) return;
       if (state.paused) return; // resumeFn 已登记，恢复时按当前阶段继续
       if (hint) speak(hint, 'zh', done);
       else done();
-    });
+    };
+    var text = broadcastText();
+    var lang = broadcastLang();
+    if (lang === 'en' && useOnlineEn()) speakEnOnline(text, after);
+    else speak(text, lang, after);
   }
 
   function renderProgress() {
@@ -2347,6 +2424,7 @@
         interval: state.interval, rate: state.rate,
         broadcast: state.broadcast,
         polyFix: state.polyFix !== false,
+        enTTS: state.enTTS === 'system' ? 'system' : 'online',
         lastWords: $('wordInput').value
       }));
     } catch (e) {}
@@ -2364,6 +2442,8 @@
     state.broadcast = (saved && saved.broadcast) || c.defaultBroadcast;
     // 旧版存档没有 polyFix 字段，默认视为开启
     state.polyFix = saved ? saved.polyFix !== false : true;
+    // 旧版存档没有 enTTS 字段，默认在线优先
+    state.enTTS = saved ? (saved.enTTS === 'system' ? 'system' : 'online') : 'online';
     $('wordInput').value = (saved && saved.lastWords) ? saved.lastWords : '';
     state.contentType = ''; // 交给 refreshCount 重新识别
     applySettings(snapshotSettings());
@@ -2382,10 +2462,12 @@
     $('peekBtn').textContent = c.peekLabel;
     $('broadcastSeg').innerHTML = c.broadcastSegHTML;
     $('broadcastHint').textContent = c.broadcastHint;
-    // 多音字校正只对语文模式有意义
+    // 多音字校正只对语文模式有意义；在线英语发音同理只对英语模式显示
     var isZh = appMode === 'zh';
     $('polyRow').style.display = isZh ? '' : 'none';
     $('polyHint').style.display = isZh ? '' : 'none';
+    $('enTTSRow').style.display = isZh ? 'none' : '';
+    $('enTTSHint').style.display = isZh ? 'none' : '';
     document.querySelectorAll('#modeSwitch button').forEach(function (b) {
       b.classList.toggle('active', b.dataset.mode === appMode);
     });
