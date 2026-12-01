@@ -634,7 +634,7 @@
             <button type="button" data-v="system">📻 系统语音</button>
           </div>
         </div>
-        <div class="hint" id="enTTSHint" style="margin:-4px 0 4px;">在线：真人发音，国内直连（有道优先），失败自动转 Google / 系统语音兜底</div>
+        <div class="hint" id="enTTSHint" style="margin:-4px 0 4px;">在线：真人发音，国内直连（百度/有道），失败自动逐级回退到系统语音</div>
 
         <div class="setting-row" id="polyRow">
           <span class="label">多音字校正</span>
@@ -1083,8 +1083,9 @@
   // ---------------- 英语在线发音（神经网络 TTS） ----------------
   // 为什么需要：系统本地语音引擎对 I'm / let's 这类缩写的读音不稳定
   // （"Hi, I'm Sam" 可能听成 "Li in Sam"），而浏览器语音接口不支持 SSML 精细控制。
-  // 在线通道多源自动回退：有道词典（国内直连）→ Google 翻译 → 系统语音，
-  // 缩写弱读、人名、整句都接近真人；国内无梯子也能稳定使用。
+  // 在线通道多源自动回退：百度翻译 → 有道词典 → Google 翻译 → 系统语音。
+  // 百度国内直连、句子/单词通吃；有道只认收录词条（单词好、部分短语报 500）作备用；
+  // 缩写弱读、人名、整句都接近真人，国内无梯子也能稳定使用。
   // 设计原则：绝不让默写流程卡死——加载超时/失败立即转下一源，全部失败才回退系统语音。
   var onlineTtsDown = false; // 本次会话在线通道是否已失败（失败后直接用系统语音，不反复超时）
   var enAudio = null;        // 正在播放的在线 audio（stopSpeech 需要把它停掉）
@@ -1107,14 +1108,16 @@
 
   // 在线朗读一条英文。对外接口与 speak 完全一致：epoch 作废、徽标、看门狗、
   // 暂停/续播句柄、onend 回调，调用方无需关心背后是在线还是系统语音。
-  // 在线源按顺序自动回退：有道（国内直连）→ Google 翻译（有梯子的环境兜底）→ 系统语音。
+  // 在线源按顺序自动回退：百度翻译（国内直连，句子/单词通吃）→ 有道词典（单词备用）
+  // → Google 翻译（有梯子的环境兜底）→ 系统语音。
   function speakEnOnline(text, onend) {
     var myEpoch = speakEpoch;
     function isStale() { return myEpoch !== speakEpoch; }
     var finished = false, started = false;
     var watchdog = null, myHandle = null;
     var a = null;            // 正在播放的在线 audio（当前段）
-    var segs = youdaoChunks(text), segIdx = 0, usingGoogle = false;
+    var segs = youdaoChunks(text), segIdx = 0;
+    var stage = 'baidu';     // 当前在线源：baidu → youdao → google
 
     function cleanup() {
       if (watchdog) { clearInterval(watchdog); watchdog = null; }
@@ -1139,11 +1142,12 @@
       speak(text, 'en', onend);
     }
 
-    // 每段（有道块或 Google 整条）一个 Audio；任一段失败交给 onFailSeg 决定去向
-    function newAudio(url, onEndSeg, onFailSeg) {
+    // 每段（在线源的音频单位）一个 Audio；任一段失败交给 onFailSeg 决定去向。
+    // useRate=false 表示该源自带语速参数（如百度 spd），不再叠加 playbackRate。
+    function newAudio(url, onEndSeg, onFailSeg, useRate) {
       a = new Audio();
       enAudio = a;
-      try { a.playbackRate = state.rate; } catch (e) {} // 与语速设置一致（0.8 稍慢，利于听写）
+      if (useRate !== false) { try { a.playbackRate = state.rate; } catch (e) {} } // 与语速设置一致
       a.onended = onEndSeg;
       a.onerror = onFailSeg;
       a.onplaying = function () { started = true; };
@@ -1152,17 +1156,18 @@
       if (p && p.catch) p.catch(onFailSeg);
     }
 
-    // 源2：Google 翻译（有道失败/超时后的兜底，适合有梯子的环境）
+    // 源3：Google 翻译（国内源都失败后的兜底，适合有梯子的环境）
     function playGoogle() {
-      usingGoogle = true;
+      stage = 'google';
       resetWatchdog();
       newAudio('https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q='
         + encodeURIComponent(text.slice(0, 200)), // 该接口单条约 200 字符上限
         finish, fallback);
     }
 
-    // 源1：有道词典，多段串行；任何一段失败即整条转 Google 重播
+    // 源2：有道词典，多段串行；任何一段失败即整条转 Google 重播
     function playYoudao() {
+      stage = 'youdao';
       if (!segs) { playGoogle(); return; }
       if (segIdx >= segs.length) { finish(); return; }
       resetWatchdog();
@@ -1172,11 +1177,21 @@
         playGoogle);
     }
 
+    // 源1：百度翻译（国内直连，句子/单词通吃，标点保留更自然，spd 支持语速）
+    function playBaidu() {
+      stage = 'baidu';
+      resetWatchdog();
+      var spd = Math.min(7, Math.max(1, Math.round(state.rate * 3))); // 3 ≈ 正常语速
+      newAudio('https://fanyi.baidu.com/gettts?lan=en&text='
+        + encodeURIComponent(text.slice(0, 300)) + '&spd=' + spd + '&source=web',
+        finish, playYoudao, false);
+    }
+
     // 看门狗：加载有宽限（6s），当前段有绝对上限；超时按所处源转下一源/回退系统语音
     var graceMs = 6000, maxMs = 12000, elapsed = 0;
     function resetWatchdog() {
       started = false; elapsed = 0;
-      var segLen = usingGoogle || !segs ? text.length : segs[segIdx].length;
+      var segLen = stage === 'youdao' && segs ? segs[segIdx].length : text.length;
       maxMs = Math.max(12000, segLen * 800 + 8000);
     }
     watchdog = setInterval(function () {
@@ -1186,8 +1201,9 @@
       elapsed += 150;
       if ((!started && elapsed >= graceMs) || elapsed >= maxMs) {
         try { a.pause(); } catch (e) {}
-        if (usingGoogle) fallback();
-        else playGoogle(); // 有道没播完就超时 → 整条转 Google 重播
+        if (stage === 'baidu') playYoudao();
+        else if (stage === 'youdao') playGoogle(); // 有道没播完就超时 → 整条转 Google 重播
+        else fallback();
       }
     }, 150);
 
@@ -1203,7 +1219,7 @@
     currentSpeech = myHandle;
 
     $('speakingBadge').classList.add('on');
-    playYoudao();
+    playBaidu();
   }
 
   // ---------------- 内容解析（单词 / 词组 / 句子 + 可选中文释义） ----------------
