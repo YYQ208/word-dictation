@@ -1246,7 +1246,7 @@
     if (typeof e === 'string') e = { en: e, zh: '' };
     stopSpeech(); // 打断上一条试听（按钮只在设置页可见，不会影响默写流程）
     if (appMode === 'zh') speak(readingText(e), 'zh'); // 与默写完全一致的读音
-    else speak(e.en, 'en');
+    else speak(enSpeechText(e), 'en');
   });
 
   $('wordInput').addEventListener('input', function () {
@@ -1943,14 +1943,49 @@
     return applyPolyTable(s);
   }
 
+  // 常见英文缩写的展开：浏览器语音引擎对 "I'm" 这类缩写的读音极不稳定
+  // （有的读成字母 m / "im" 音 / 糊成一团，如 "Hi, I'm Sam" 听成 "Li in Sam"），
+  // 展开成完整形式后各家引擎的读法一致。只影响朗读文本，不影响屏幕显示的词条。
+  // 同时兼容弯引号 '’'（U+2019）。
+  var EN_CONTRACTIONS = [
+    [/won['’]t/gi, 'will not'], [/can['’]t/gi, 'cannot'],
+    [/i['’]m/gi, 'I am'], [/you['’]re/gi, 'you are'],
+    [/he['’]s/gi, 'he is'], [/she['’]s/gi, 'she is'],
+    [/it['’]s/gi, 'it is'], [/we['’]re/gi, 'we are'], [/they['’]re/gi, 'they are'],
+    [/isn['’]t/gi, 'is not'], [/aren['’]t/gi, 'are not'],
+    [/wasn['’]t/gi, 'was not'], [/weren['’]t/gi, 'were not'],
+    [/don['’]t/gi, 'do not'], [/doesn['’]t/gi, 'does not'], [/didn['’]t/gi, 'did not'],
+    [/couldn['’]t/gi, 'could not'], [/wouldn['’]t/gi, 'would not'], [/shouldn['’]t/gi, 'should not'],
+    [/haven['’]t/gi, 'have not'], [/hasn['’]t/gi, 'has not'], [/hadn['’]t/gi, 'had not'],
+    [/i['’]ve/gi, 'I have'], [/you['’]ve/gi, 'you have'],
+    [/we['’]ve/gi, 'we have'], [/they['’]ve/gi, 'they have'],
+    [/i['’]ll/gi, 'I will'], [/you['’]ll/gi, 'you will'], [/he['’]ll/gi, 'he will'],
+    [/she['’]ll/gi, 'she will'], [/we['’]ll/gi, 'we will'], [/they['’]ll/gi, 'they will'],
+    [/i['’]d/gi, 'I would'], [/you['’]d/gi, 'you would'],
+    [/let['’]s/gi, 'let us'],
+    [/that['’]s/gi, 'that is'], [/there['’]s/gi, 'there is'],
+    [/what['’]s/gi, 'what is'], [/who['’]s/gi, 'who is'], [/here['’]s/gi, 'here is']
+  ];
+  function expandContractions(s) {
+    for (var i = 0; i < EN_CONTRACTIONS.length; i++) {
+      s = s.replace(EN_CONTRACTIONS[i][0], EN_CONTRACTIONS[i][1]);
+    }
+    return s;
+  }
+
+  // 英语词条交给引擎的文本："=" 换成停顿，缩写展开
+  function enSpeechText(e) {
+    return expandContractions(e.en.replace(/[=＝]/g, ', '));
+  }
+
   // 本次要播报的文本：
-  //  英语模式：报中文读释义，报英文读词条（把 "=" 换成停顿，避免读成 "equals"）
+  //  英语模式：报中文读释义，报英文读词条（"=" 换停顿、缩写展开）
   //  语文模式：读词语本身（"=" 换成中文逗号停顿）
   function broadcastText() {
     var e = currentEntry();
     if (appMode === 'zh') return readingText(e);
     if (state.broadcast === 'zh' && e.zh) return e.zh;
-    return e.en.replace(/[=＝]/g, ', ');
+    return enSpeechText(e);
   }
 
   function broadcastLang() {
