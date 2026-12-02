@@ -280,6 +280,7 @@
     font-size: 15px; padding: 2px 8px; border-radius: 8px; color: #6C5CE7; line-height: 1.4;
   }
   .pv-say:active { background: #E5E0FA; }
+  .pv-say:disabled { opacity: .38; filter: grayscale(1); cursor: not-allowed; }
   .pv-src { flex: none; font-size: 11px; color: #B8860B; background: #FFF7E0; border: 1px solid #F0E0B0; border-radius: 6px; padding: 1px 5px; min-width: 2.2em; text-align: center; }
   .pv-more { color: #999; font-size: 13px; text-align: center; padding: 4px; }
 
@@ -1128,9 +1129,11 @@
     var stage = 'baidu';     // 当前在线源：baidu → youdao → google
     function report(name) { if (onSource) onSource(name); }
 
+    // 只暂停"本调用自己"的 audio：并发/被打断的旧调用若去 pause 全局 enAudio，
+    // 会把新调用的播放一起停掉（快速连点时表现为莫名静音、回退链错乱）
     function cleanup() {
       if (watchdog) { clearInterval(watchdog); watchdog = null; }
-      if (enAudio) { try { enAudio.pause(); } catch (e) {} enAudio = null; }
+      if (enAudio && enAudio === a) { try { enAudio.pause(); } catch (e) {} enAudio = null; }
     }
     function finish() {
       if (finished) return;
@@ -1143,8 +1146,8 @@
     }
     // 所有在线源都失败：进入冷却（接下来 3 次播放走系统语音，之后自动重试在线），本条用系统语音完成
     function fallback() {
+      if (finished || isStale()) return; // 先判废再进冷却：被打断的旧调用不许触发 30 秒冷却
       onlineTtsResumeAt = Date.now() + 30000; // 冷却 30 秒后自动恢复在线重试
-      if (finished || isStale()) return;
       finished = true;
       cleanup();
       if (currentSpeech === myHandle) currentSpeech = null;
@@ -1155,17 +1158,19 @@
     // 每段（在线源的音频单位）一个 Audio；任一段失败交给 onFailSeg 决定去向。
     // useRate=false 表示该源自带语速参数（如百度 spd），不再叠加 playbackRate。
     function newAudio(url, onEndSeg, onFailSeg, useRate) {
+      if (finished || isStale()) return; // 已作废/被打断的调用不再产生新请求（防快速连点诈尸）
       a = new Audio();
       enAudio = a;
       // 注：audio 元素的 referrerPolicy 在 Chrome/Safari 均未实现，赋值无效；
       // 百度 Referer 拦截由 sw.js（Service Worker 重写 Referer）解决，这里不需要处理。
       if (useRate !== false) { try { a.playbackRate = state.rate; } catch (e) {} } // 与语速设置一致
       a.onended = onEndSeg;
-      a.onerror = onFailSeg;
+      // error / play() 拒绝（含被 stopSpeech 中断）先判废：旧调用的失败不许推进新调用
+      a.onerror = function () { if (!finished && !isStale()) onFailSeg(); };
       a.onplaying = function () { started = true; };
       a.src = url;
       var p = a.play();
-      if (p && p.catch) p.catch(onFailSeg);
+      if (p && p.catch) p.catch(function () { if (!finished && !isStale()) onFailSeg(); });
     }
 
     // 源3：Google 翻译（国内源都失败后的兜底，适合有梯子的环境）
@@ -1409,24 +1414,37 @@
     box.style.display = 'block';
   }
 
+  // 试听播放锁：一条正在播放时，其他 🔊 按钮置灰，防止并发打断把在线回退链搅乱。
+  // pvLockId 用于区分"哪一次播放持有的锁"，播放结束或 60 秒保险超时后解锁。
+  var pvLockId = 0;
+  function pvSetLocked(locked, exceptBtn) {
+    var btns = $('wordPreview').querySelectorAll('.pv-say');
+    for (var i = 0; i < btns.length; i++) btns[i].disabled = locked && btns[i] !== exceptBtn;
+  }
+
   $('wordPreview').addEventListener('click', function (ev) {
     var btn = ev.target.closest('.pv-say');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     if (!synth) { updateVoiceWarn(); return; }
     var entries = parseEntries($('wordInput').value);
     var e = entries[+btn.dataset.i];
     if (!e) return;
     if (typeof e === 'string') e = { en: e, zh: '' };
+    var myLock = ++pvLockId;
+    pvSetLocked(false); // 先解锁：stopSpeech 会作废上一条的结束回调，旧锁可能永远释放不掉
     stopSpeech(); // 打断上一条试听（按钮只在设置页可见，不会影响默写流程）
     // 测试期音源显示：点击后先标"加载中"，实际源确定后更新标签
     var srcTag = btn.parentElement.querySelector('.pv-src');
     function markSrc(name) { if (srcTag && SHOW_TTS_SOURCE) srcTag.textContent = name; }
-    if (appMode === 'zh') { speak(readingText(e), 'zh'); markSrc('系统'); } // 与默写完全一致的读音
+    function done() { if (myLock === pvLockId) pvSetLocked(false); } // 播完（含回退系统语音）后恢复其他按钮
+    pvSetLocked(true, btn);
+    setTimeout(function () { if (myLock === pvLockId) pvSetLocked(false); }, 60000); // 保险：异常卡死 60 秒后强制解锁
+    if (appMode === 'zh') { speak(readingText(e), 'zh', done); markSrc('系统'); } // 与默写完全一致的读音
     else if (useOnlineEn()) {
       markSrc('…');
-      speakEnOnline(enSpeechText(e), null, markSrc); // 与默写完全一致的在线/系统通道
+      speakEnOnline(enSpeechText(e), done, markSrc); // 与默写完全一致的在线/系统通道
     }
-    else { speak(enSpeechText(e), 'en'); markSrc(Date.now() < onlineTtsResumeAt ? '系统(在线冷却中)' : '系统'); }
+    else { speak(enSpeechText(e), 'en', done); markSrc(Date.now() < onlineTtsResumeAt ? '系统(在线冷却中)' : '系统'); }
   });
 
   $('wordInput').addEventListener('input', function () {
