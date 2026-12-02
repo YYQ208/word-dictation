@@ -1088,12 +1088,18 @@
   // 百度国内直连、句子/单词通吃；有道只认收录词条（单词好、部分短语报 500）作备用；
   // 缩写弱读、人名、整句都接近真人，国内无梯子也能稳定使用。
   // 设计原则：绝不让默写流程卡死——加载超时/失败立即转下一源，全部失败才回退系统语音。
-  var onlineTtsDown = false; // 本次会话在线通道是否已失败（失败后直接用系统语音，不反复超时）
+  var onlineTtsResumeAt = 0;  // 在线源全部失败后的恢复时间戳：冷却 30 秒自动重试（容忍网络波动）
   var SHOW_TTS_SOURCE = true; // 测试开关：点读时显示实际命中的音源标签，测试完成后改 false 隐藏
+
+  // 注册 Service Worker：唯一职责是替百度 TTS 请求去掉 Referer（见 sw.js 头注释）。
+  // 仅 http(s) 环境可注册；SW 首次激活前的请求不受控，属正常。
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
   var enAudio = null;        // 正在播放的在线 audio（stopSpeech 需要把它停掉）
 
   function useOnlineEn() {
-    return state.enTTS !== 'system' && !onlineTtsDown && typeof Audio !== 'undefined';
+    return state.enTTS !== 'system' && Date.now() >= onlineTtsResumeAt && typeof Audio !== 'undefined';
   }
 
   // 有道词典语音（国内直连、免密钥、真人发音，适合单词/词组默写场景）的分块预处理。
@@ -1135,9 +1141,9 @@
       $('speakingBadge').classList.remove('on');
       if (onend) onend();
     }
-    // 所有在线源都失败：标记停用（本次会话不再重试），本条改走系统语音完成
+    // 所有在线源都失败：进入冷却（接下来 3 次播放走系统语音，之后自动重试在线），本条用系统语音完成
     function fallback() {
-      onlineTtsDown = true;
+      onlineTtsResumeAt = Date.now() + 30000; // 冷却 30 秒后自动恢复在线重试
       if (finished || isStale()) return;
       finished = true;
       cleanup();
@@ -1151,9 +1157,8 @@
     function newAudio(url, onEndSeg, onFailSeg, useRate) {
       a = new Audio();
       enAudio = a;
-      // 百度 gettts 会校验 Referer：跨站 Referer（非 *.baidu.com）返回 0 字节假成功，
-      // 而浏览器加载音频必然带本站 Referer → 不带 Referer 请求才能拿到真音频。
-      try { a.referrerPolicy = 'no-referrer'; } catch (e) {}
+      // 注：audio 元素的 referrerPolicy 在 Chrome/Safari 均未实现，赋值无效；
+      // 百度 Referer 拦截由 sw.js（Service Worker 重写 Referer）解决，这里不需要处理。
       if (useRate !== false) { try { a.playbackRate = state.rate; } catch (e) {} } // 与语速设置一致
       a.onended = onEndSeg;
       a.onerror = onFailSeg;
@@ -1421,7 +1426,7 @@
       markSrc('…');
       speakEnOnline(enSpeechText(e), null, markSrc); // 与默写完全一致的在线/系统通道
     }
-    else { speak(enSpeechText(e), 'en'); markSrc(onlineTtsDown ? '系统(在线已停用)' : '系统'); }
+    else { speak(enSpeechText(e), 'en'); markSrc(Date.now() < onlineTtsResumeAt ? '系统(在线冷却中)' : '系统'); }
   });
 
   $('wordInput').addEventListener('input', function () {

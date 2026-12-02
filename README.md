@@ -227,7 +227,8 @@ What is your name? 你叫什么名字？
 
 **修复**
 
-- 修复在线英语语音在真实浏览器中静默失效的问题：百度 gettts 校验 Referer，跨站 Referer 返回 0 字节假成功，改为 `referrerPolicy: 'no-referrer'` 请求后真正可用（此前一直走不到百度，音色在有道/Google/系统间跳动）。
+- 修复在线英语语音在真实浏览器中静默失效的两个根因（此前 curl 测试全通过、浏览器全失败）：①百度 gettts 校验 Referer，audio 元素无法去 Referer（Chrome/Safari 均未实现 media referrerPolicy），新增 `sw.js`（Service Worker）重写百度请求为 no-referrer 解决；②有道对未收录的句子词条返回伪装 audio/mpeg 的非音频响应，被 Chrome ORB 机制拦截（单词/收录短语不受影响，可正常播放）。
+- 在线源全部失败后的「永久禁用」改为 **30 秒冷却自动重试**，容忍网络波动。
 
 ### 2026-12-01
 
