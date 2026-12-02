@@ -362,7 +362,7 @@
     box-shadow: 0 12px 40px rgba(40, 30, 80, .3);
   }
   .modal-card h3 { font-size: 17px; color: #333; margin-bottom: 10px; }
-  .modal-card p { font-size: 14px; color: #777; line-height: 1.7; margin-bottom: 18px; }
+  .modal-card p { font-size: 14px; color: #777; line-height: 1.7; margin-bottom: 18px; white-space: pre-line; }
   .modal-btns { display: flex; flex-direction: column; gap: 8px; }
   .modal-btns button {
     border: none;
@@ -752,6 +752,19 @@
       <button class="m-overwrite" id="conflictOverwrite">覆盖（以当前内容为准）</button>
       <button class="m-merge" id="conflictMerge">合并（新词追加到旧列表）</button>
       <button class="m-rename" id="conflictRename">改名（换个名字另存）</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 导入同名列表冲突弹窗 ============ -->
+<div class="modal-mask" id="importModal">
+  <div class="modal-card">
+    <h3>导入的同名列表</h3>
+    <p id="importMsg"></p>
+    <div class="modal-btns">
+      <button class="m-overwrite" id="importOverwrite">覆盖（以导入文件为准）</button>
+      <button class="m-merge" id="importMerge">合并（自动去重，不会重复）</button>
+      <button class="m-rename" id="importSkip">跳过这些同名列表</button>
     </div>
   </div>
 </div>
@@ -1927,39 +1940,77 @@
           throw new Error('bad format');
         }
         var current = loadLists();
-        // 同名列表：由用户决定合并还是跳过（与手动保存时的冲突提示保持一致，不再静默合并）
+        // 同名列表：由用户选择覆盖 / 合并 / 跳过（不再静默合并）
         var dupNames = Object.keys(imported).filter(function (n) {
           return current[n] && Array.isArray(imported[n]) && imported[n].length;
         });
-        var doMerge = true;
         if (dupNames.length) {
-          doMerge = confirm('检测到 ' + dupNames.length + ' 个同名列表：\n' +
+          pendingImport = { imported: imported, dupNames: dupNames };
+          $('importMsg').textContent = '检测到 ' + dupNames.length + ' 个同名列表：\n' +
             dupNames.slice(0, 6).join('、') + (dupNames.length > 6 ? ' 等' : '') +
-            '\n\n点「确定」＝合并（保留原有词条，追加新词条）\n点「取消」＝跳过这些同名列表');
+            '\n\n你想怎么处理这些同名列表？（不同名的列表不受影响，直接导入）';
+          $('importModal').classList.add('open');
+          return;
         }
-        var added = 0, merged = 0, skipped = 0;
-        Object.keys(imported).forEach(function (name) {
-          var clean = normalizeEntries(imported[name]);
-          if (!clean.length) { skipped++; return; }
-          if (current[name]) {
-            if (!doMerge) { skipped++; return; }
-            current[name] = mergeEntries(current[name], clean);
-            merged++;
-          } else {
-            current[name] = clean;
-            added++;
-          }
-        });
-        if (!saveLists(current)) return; // 存储失败：saveLists 已提示，不覆盖界面状态
-        renderLists();
-        alert('导入完成！\n新增列表：' + added + ' 个\n同名合并：' + merged + ' 个' +
-          (skipped ? '\n跳过（无效或已选择跳过）：' + skipped + ' 个' : ''));
+        finishImport(imported, null);
       } catch (e) {
         alert('导入失败：文件格式不正确。\n请确认是用「导出全部列表」生成的 .json 备份文件。');
       }
     };
     reader.onerror = function () { alert('读取文件失败，请重试。'); };
     reader.readAsText(file);
+  });
+
+  // ---------------- 导入同名冲突：覆盖 / 合并 / 跳过 ----------------
+  var pendingImport = null; // { imported, dupNames }
+  // mode：null＝无同名直接导入；'overwrite'｜'merge'｜'skip'＝同名列表的处理方式
+  function finishImport(imported, mode) {
+    if (!imported) return;
+    var current = loadLists();
+    var added = 0, merged = 0, overwritten = 0, skipped = 0;
+    Object.keys(imported).forEach(function (name) {
+      var clean = normalizeEntries(imported[name]);
+      if (!clean.length) { skipped++; return; }
+      if (current[name]) {
+        if (mode === 'skip' || !mode) { skipped++; return; }
+        if (mode === 'overwrite') { current[name] = clean; overwritten++; return; }
+        current[name] = mergeEntries(current[name], clean); // 按 en 去重，不会产生重复词条
+        merged++;
+      } else {
+        current[name] = clean;
+        added++;
+      }
+    });
+    if (!saveLists(current)) return; // 存储失败：saveLists 已提示，不覆盖界面状态
+    renderLists();
+    var msg = '导入完成！\n新增列表：' + added + ' 个';
+    if (overwritten) msg += '\n覆盖同名：' + overwritten + ' 个';
+    if (merged) msg += '\n同名合并：' + merged + ' 个';
+    if (skipped) msg += '\n跳过（无效或已选择跳过）：' + skipped + ' 个';
+    alert(msg);
+  }
+  function closeImportModal() {
+    $('importModal').classList.remove('open');
+    pendingImport = null;
+  }
+  $('importOverwrite').addEventListener('click', function () {
+    if (!pendingImport) return;
+    finishImport(pendingImport.imported, 'overwrite');
+    closeImportModal();
+  });
+  $('importMerge').addEventListener('click', function () {
+    if (!pendingImport) return;
+    finishImport(pendingImport.imported, 'merge');
+    closeImportModal();
+  });
+  $('importSkip').addEventListener('click', function () {
+    if (!pendingImport) return;
+    finishImport(pendingImport.imported, 'skip');
+    closeImportModal();
+  });
+  // 点遮罩取消（本次导入整体放弃，不产生任何改动）
+  $('importModal').addEventListener('click', function (e) {
+    if (e.target === this) closeImportModal();
   });
 
   // ---------------- 同名冲突：覆盖 / 合并 / 改名 ----------------
