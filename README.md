@@ -225,7 +225,15 @@ What is your name? 你叫什么名字？
 
 ## 更新日志
 
+**修复**
+
+- 修复在线英语语音在真实浏览器中静默失效的问题：百度 gettts 校验 Referer，跨站 Referer 返回 0 字节假成功，改为 `referrerPolicy: 'no-referrer'` 请求后真正可用（此前一直走不到百度，音色在有道/Google/系统间跳动）。
+
 ### 2026-12-01
+
+**测试工具**
+
+- 点读 🔊 后词条旁显示实际命中的音源标签（百度/有道/Google/系统），调试开关 `SHOW_TTS_SOURCE`（index.html 内），测试完成后改 `false` 即隐藏。
 
 **新增**
 

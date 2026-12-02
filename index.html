@@ -280,6 +280,7 @@
     font-size: 15px; padding: 2px 8px; border-radius: 8px; color: #6C5CE7; line-height: 1.4;
   }
   .pv-say:active { background: #E5E0FA; }
+  .pv-src { flex: none; font-size: 11px; color: #B8860B; background: #FFF7E0; border: 1px solid #F0E0B0; border-radius: 6px; padding: 1px 5px; min-width: 2.2em; text-align: center; }
   .pv-more { color: #999; font-size: 13px; text-align: center; padding: 4px; }
 
   .peek-btn {
@@ -1088,6 +1089,7 @@
   // 缩写弱读、人名、整句都接近真人，国内无梯子也能稳定使用。
   // 设计原则：绝不让默写流程卡死——加载超时/失败立即转下一源，全部失败才回退系统语音。
   var onlineTtsDown = false; // 本次会话在线通道是否已失败（失败后直接用系统语音，不反复超时）
+  var SHOW_TTS_SOURCE = true; // 测试开关：点读时显示实际命中的音源标签，测试完成后改 false 隐藏
   var enAudio = null;        // 正在播放的在线 audio（stopSpeech 需要把它停掉）
 
   function useOnlineEn() {
@@ -1110,7 +1112,7 @@
   // 暂停/续播句柄、onend 回调，调用方无需关心背后是在线还是系统语音。
   // 在线源按顺序自动回退：百度翻译（国内直连，句子/单词通吃）→ 有道词典（单词备用）
   // → Google 翻译（有梯子的环境兜底）→ 系统语音。
-  function speakEnOnline(text, onend) {
+  function speakEnOnline(text, onend, onSource) {
     var myEpoch = speakEpoch;
     function isStale() { return myEpoch !== speakEpoch; }
     var finished = false, started = false;
@@ -1118,6 +1120,7 @@
     var a = null;            // 正在播放的在线 audio（当前段）
     var segs = youdaoChunks(text), segIdx = 0;
     var stage = 'baidu';     // 当前在线源：baidu → youdao → google
+    function report(name) { if (onSource) onSource(name); }
 
     function cleanup() {
       if (watchdog) { clearInterval(watchdog); watchdog = null; }
@@ -1139,6 +1142,7 @@
       finished = true;
       cleanup();
       if (currentSpeech === myHandle) currentSpeech = null;
+      report('系统(在线失败)');
       speak(text, 'en', onend);
     }
 
@@ -1147,6 +1151,9 @@
     function newAudio(url, onEndSeg, onFailSeg, useRate) {
       a = new Audio();
       enAudio = a;
+      // 百度 gettts 会校验 Referer：跨站 Referer（非 *.baidu.com）返回 0 字节假成功，
+      // 而浏览器加载音频必然带本站 Referer → 不带 Referer 请求才能拿到真音频。
+      try { a.referrerPolicy = 'no-referrer'; } catch (e) {}
       if (useRate !== false) { try { a.playbackRate = state.rate; } catch (e) {} } // 与语速设置一致
       a.onended = onEndSeg;
       a.onerror = onFailSeg;
@@ -1159,6 +1166,7 @@
     // 源3：Google 翻译（国内源都失败后的兜底，适合有梯子的环境）
     function playGoogle() {
       stage = 'google';
+      report('Google');
       resetWatchdog();
       newAudio('https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q='
         + encodeURIComponent(text.slice(0, 200)), // 该接口单条约 200 字符上限
@@ -1168,6 +1176,7 @@
     // 源2：有道词典，多段串行；任何一段失败即整条转 Google 重播
     function playYoudao() {
       stage = 'youdao';
+      report('有道');
       if (!segs) { playGoogle(); return; }
       if (segIdx >= segs.length) { finish(); return; }
       resetWatchdog();
@@ -1180,6 +1189,7 @@
     // 源1：百度翻译（国内直连，句子/单词通吃，标点保留更自然，spd 支持语速）
     function playBaidu() {
       stage = 'baidu';
+      report('百度');
       resetWatchdog();
       var spd = Math.min(7, Math.max(1, Math.round(state.rate * 3))); // 3 ≈ 正常语速
       newAudio('https://fanyi.baidu.com/gettts?lan=en&text='
@@ -1371,6 +1381,11 @@
         w.appendChild(zh);
       }
       item.appendChild(w);
+      var src = document.createElement('span');
+      src.className = 'pv-src';
+      src.style.display = SHOW_TTS_SOURCE ? '' : 'none';
+      src.textContent = '';
+      item.appendChild(src);
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'pv-say';
@@ -1398,9 +1413,15 @@
     if (!e) return;
     if (typeof e === 'string') e = { en: e, zh: '' };
     stopSpeech(); // 打断上一条试听（按钮只在设置页可见，不会影响默写流程）
-    if (appMode === 'zh') speak(readingText(e), 'zh'); // 与默写完全一致的读音
-    else if (useOnlineEn()) speakEnOnline(enSpeechText(e), null); // 与默写完全一致的在线/系统通道
-    else speak(enSpeechText(e), 'en');
+    // 测试期音源显示：点击后先标"加载中"，实际源确定后更新标签
+    var srcTag = btn.parentElement.querySelector('.pv-src');
+    function markSrc(name) { if (srcTag && SHOW_TTS_SOURCE) srcTag.textContent = name; }
+    if (appMode === 'zh') { speak(readingText(e), 'zh'); markSrc('系统'); } // 与默写完全一致的读音
+    else if (useOnlineEn()) {
+      markSrc('…');
+      speakEnOnline(enSpeechText(e), null, markSrc); // 与默写完全一致的在线/系统通道
+    }
+    else { speak(enSpeechText(e), 'en'); markSrc(onlineTtsDown ? '系统(在线已停用)' : '系统'); }
   });
 
   $('wordInput').addEventListener('input', function () {
