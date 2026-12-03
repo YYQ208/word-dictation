@@ -599,6 +599,7 @@
 
       <div class="list-tools">
         <input id="listNameInput" placeholder="列表名，如：三年级上册U1">
+        <button class="chip" id="newListBtn">🆕 新建</button>
         <button class="chip" id="saveListBtn">💾 存为常用列表</button>
       </div>
       <div class="list-tools">
@@ -1751,6 +1752,19 @@
     $('wordInput').focus();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
+  // 新建：清空输入框和列表名，开始录入一份全新的内容
+  $('newListBtn').addEventListener('click', function () {
+    var val = $('wordInput').value;
+    // 输入框里是某个已存列表的原样内容时不弹确认（列表还在，清掉无风险）；有手动修改过才确认
+    var isPureList = currentListName && entriesToText(loadLists()[currentListName]) === val;
+    if (val.trim() && !isPureList &&
+        !confirm('输入框里有未保存的内容，新建将清空它。\n继续吗？')) return;
+    $('wordInput').value = '';
+    $('listNameInput').value = '';
+    currentListName = '';
+    refreshCount();
+    $('wordInput').focus();
+  });
   function deleteList(name) {
     if (!confirm('删除列表「' + name + '」？')) return;
     var l = loadLists();
