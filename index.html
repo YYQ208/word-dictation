@@ -1108,7 +1108,6 @@
   // 缩写弱读、人名、整句都接近真人，国内无梯子也能稳定使用。
   // 设计原则：绝不让默写流程卡死——加载超时/失败立即转下一源，全部失败才回退系统语音。
   var onlineTtsResumeAt = 0;  // 在线源全部失败后的恢复时间戳：冷却 30 秒自动重试（容忍网络波动）
-  var SHOW_TTS_SOURCE = true; // 测试开关：点读时显示实际命中的音源标签，测试完成后改 false 隐藏
 
   // 注册 Service Worker：唯一职责是替百度 TTS 请求去掉 Referer（见 sw.js 头注释）。
   // 仅 http(s) 环境可注册；SW 首次激活前的请求不受控，属正常。
@@ -1411,7 +1410,7 @@
       item.appendChild(w);
       var src = document.createElement('span');
       src.className = 'pv-src';
-      src.style.display = SHOW_TTS_SOURCE ? '' : 'none';
+      src.style.display = 'none'; // 播放期间才显示「在线/系统」来源标签，播完隐藏
       src.textContent = '';
       item.appendChild(src);
       var btn = document.createElement('button');
@@ -1452,12 +1451,30 @@
     var myLock = ++pvLockId;
     pvSetLocked(false); // 先解锁：stopSpeech 会作废上一条的结束回调，旧锁可能永远释放不掉
     stopSpeech(); // 打断上一条试听（按钮只在设置页可见，不会影响默写流程）
-    // 测试期音源显示：点击后先标"加载中"，实际源确定后更新标签
+    // 音源标签：播放期间在该词条旁显示「在线」或「系统」，播完即消失，
+    // 告诉用户刚才听到的是哪个通道；内部回退细节（百度/有道/Google）不外显
+    function pvClearSrcAll() {
+      document.querySelectorAll('#wordPreview .pv-src').forEach(function (t) {
+        t.style.display = 'none'; t.textContent = '';
+      });
+    }
     var srcTag = btn.parentElement.querySelector('.pv-src');
-    function markSrc(name) { if (srcTag && SHOW_TTS_SOURCE) srcTag.textContent = name; }
-    function done() { if (myLock === pvLockId) pvSetLocked(false); } // 播完（含回退系统语音）后恢复其他按钮
+    function markSrc(name) {
+      if (!srcTag) return;
+      if (name === '…') { srcTag.textContent = '…'; }
+      else if (name && name.indexOf('系统') === 0) { srcTag.textContent = '系统'; }
+      else if (name) { srcTag.textContent = '在线'; }
+      else { srcTag.style.display = 'none'; srcTag.textContent = ''; return; }
+      srcTag.style.display = '';
+    }
+    function done() {
+      if (myLock !== pvLockId) return;
+      pvSetLocked(false);
+      if (srcTag) { srcTag.style.display = 'none'; srcTag.textContent = ''; } // 播完隐藏来源标签
+    }
     pvSetLocked(true, btn);
     setTimeout(function () { if (myLock === pvLockId) pvSetLocked(false); }, 60000); // 保险：异常卡死 60 秒后强制解锁
+    pvClearSrcAll(); // 只保留当前播放这一条的标签
     if (appMode === 'zh') { speak(readingText(e), 'zh', done); markSrc('系统'); } // 与默写完全一致的读音
     else if (useOnlineEn()) {
       markSrc('…');
