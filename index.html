@@ -582,7 +582,7 @@
 
   <header>
     <h1 id="appTitle">🎧 单词默写小助手</h1>
-    <p id="appSub">输入单词，听音默写，离线也能用</p>
+    <p id="appSub">输入内容，听音默写</p>
     <div class="mode-switch" id="modeSwitch">
       <button type="button" id="modeBtnEn" data-mode="en" class="active">🔤 英语默写</button>
       <button type="button" id="modeBtnZh" data-mode="zh">📖 语文默写</button>
@@ -592,7 +592,7 @@
   <!-- ============ 设置页 ============ -->
   <div id="setupView">
     <div class="card">
-      <h2 id="inputCardTitle">📝 本次默写的单词</h2>
+      <h2 id="inputCardTitle">📝 本次默写内容</h2>
       <textarea id="wordInput" placeholder="每行一条，英文 + 空格 + 中文释义（中文可省略），例如：&#10;apple 苹果&#10;look at 看一看&#10;you're=you are 你是&#10;What is your name? 你叫什么名字？&#10;&#10;单词、词组、句子都可以"></textarea>
       <div class="hint"><span id="inputHintText">支持单词 / 词组 / 句子：英文在前，中文释义在后（可选）。</span>当前共 <b id="wordCount">0</b> 条。<span id="typeBadge" class="type-badge"></span></div>
       <div class="word-preview" id="wordPreview"></div>
@@ -627,7 +627,7 @@
             <button data-v="zh">🇨🇳 中文</button>
           </div>
         </div>
-        <div class="hint" id="broadcastHint" style="margin:-4px 0 4px;">英文：听发音写单词 ｜ 中文：听释义写单词（需单词带中文）</div>
+        <div class="hint" id="broadcastHint" style="margin:-4px 0 4px;">英文：听发音写 ｜ 中文：听释义写（需每条带中文释义）</div>
 
         <div class="setting-row" id="enTTSRow">
           <span class="label">英语发音</span>
@@ -656,7 +656,7 @@
         </div>
 
         <div class="setting-row">
-          <span class="label">每个单词重复</span>
+          <span class="label">每条重复</span>
           <div class="seg" id="repeatSeg">
             <button data-v="1" class="active">1 遍</button>
             <button data-v="2">2 遍</button>
@@ -674,7 +674,7 @@
         </div>
 
         <div class="setting-row">
-          <span class="label">单词间隔</span>
+          <span class="label">词条间隔</span>
           <div class="stepper" id="intervalStepper">
             <button class="step-btn" type="button" data-delta="-1">−</button>
             <span class="step-val" id="intervalVal">5 秒</span>
@@ -707,7 +707,7 @@
       <div class="word-stage">
         <span class="speaking-badge" id="speakingBadge">🔊 正在播报…</span>
         <div class="word-display word-hidden" id="wordDisplay">apple</div>
-        <button class="peek-btn" id="peekBtn">👀 按住看单词</button>
+        <button class="peek-btn" id="peekBtn">👀 按住查看当前内容</button>
       </div>
 
       <div class="controls">
@@ -828,13 +828,13 @@
       key: 'en',
       icon: '🎧',
       title: '单词默写小助手',
-      sub: '输入单词，听音默写，离线也能用',
-      cardTitle: '📝 本次默写的单词',
+      sub: '输入内容，听音默写',
+      cardTitle: '📝 本次默写内容',
       inputHint: '支持单词 / 词组 / 句子：英文在前，中文释义在后（可选）。',
       placeholder: "每行一条，英文 + 空格 + 中文释义（中文可省略），例如：\napple 苹果\nlook at 看一看\nyou're=you are 你是\nWhat is your name? 你叫什么名字？\n\n单词、词组、句子都可以",
       listNamePh: '列表名，如：三年级上册U1',
-      peekLabel: '👀 按住看单词',
-      introDefault: '单词',
+      peekLabel: '👀 按住查看当前内容',
+      introDefault: '',
       unitRe: /Unit\s*(\d+)/i,
       typeSuffixRe: /--(单词|词组|句子)/,
       typeOrder: { '单词': 1, '词组': 2, '句子': 3 },
@@ -842,12 +842,12 @@
       typeNames: { word: '单词', phrase: '词组', sentence: '句子' },
       defaultBroadcast: 'en',
       broadcastSegHTML: '<button type="button" data-v="en" class="active">🇬🇧 英文</button><button type="button" data-v="zh">🇨🇳 中文</button>',
-      broadcastHint: '英文：听发音写单词 ｜ 中文：听释义写单词（需单词带中文）',
+      broadcastHint: '英文：听发音写 ｜ 中文：听释义写（需每条带中文释义）',
       lsKey: 'dictation_lists_v1',
       typeSetKey: 'dictation_type_settings_v1',
       settingsKey: 'dictation_settings_v1',
       exportName: '单词默写列表备份.json',
-      startEmptyHint: '请先输入要默写的单词～',
+      startEmptyHint: '请先输入要默写的内容～',
       doneSpeech: 'Great job! You finished all the words!',
       doneSpeechLang: 'en',
       warnNoSynth: '⚠️ 当前浏览器不支持语音合成。英语模式不受影响——正在使用在线真人发音（需联网），可正常默写；但在线源全部失败时将没有兜底读音。语文模式的中文报读依赖系统语音，届时请换 Chrome / Edge / Safari。',
@@ -2121,7 +2121,7 @@
     var name = $('listNameInput').value.trim();
     var entries = parseEntries($('wordInput').value);
     if (!name) { alert('先给列表起个名字吧～'); return; }
-    if (!entries.length) { alert('单词框里还没有内容'); return; }
+    if (!entries.length) { alert('输入框里还没有内容'); return; }
     var lists = loadLists();
     if (lists[name]) { showConflictModal(name, entries); return; }
     doSave(name, entries);
