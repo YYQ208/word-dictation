@@ -610,7 +610,7 @@
       <input class="list-search" id="listSearch" placeholder="🔍 搜索列表名…" style="display:none" inputmode="search">
       <div class="group-tabs" id="groupTabs"></div>
       <div class="saved-lists" id="savedLists"></div>
-      <div class="voice-warn" id="voiceWarn">⚠️ 当前浏览器没找到英语发音引擎。在 Windows 上可到「设置 → 时间和语言 → 语音」添加英语语音包；手机端一般自带，无需处理。</div>
+      <div class="voice-warn" id="voiceWarn">⚠️ 当前浏览器没找到英语发音引擎。英语默写正使用在线真人发音（需联网），不影响使用；如需离线兜底，可在 Windows「设置 → 时间和语言 → 语音」添加英语语音包。</div>
     </div>
 
     <div class="card">
@@ -850,9 +850,11 @@
       startEmptyHint: '请先输入要默写的单词～',
       doneSpeech: 'Great job! You finished all the words!',
       doneSpeechLang: 'en',
-      warnNoSynth: '⚠️ 当前浏览器不支持语音合成，请用 Chrome / Edge / Safari 打开。',
-      warnNoVoice: '⚠️ 当前浏览器没找到英语发音引擎。在 Windows 上可到「设置 → 时间和语言 → 语音」添加英语语音包；手机端一般自带，无需处理。',
-      warnGoogle: '⚠️ 当前浏览器只有 Google 联网英语语音（国内网络环境下可能无声）。建议使用 Microsoft Edge，或在 Windows「设置 → 时间和语言 → 语音」中添加英语语音包后重试。'
+      warnNoSynth: '⚠️ 当前浏览器不支持语音合成。英语模式不受影响——正在使用在线真人发音（需联网），可正常默写；但在线源全部失败时将没有兜底读音。语文模式的中文报读依赖系统语音，届时请换 Chrome / Edge / Safari。',
+      warnNoVoice: '⚠️ 当前浏览器没找到英语发音引擎，离线兜底读音不可用。已切换为「仅系统语音」时将无声，建议改回「🌐 在线优先」；在 Windows 上也可到「设置 → 时间和语言 → 语音」添加英语语音包。',
+      warnNoVoiceOnline: 'ℹ️ 当前浏览器没有英语语音引擎。英语默写正使用在线真人发音（需联网），不影响使用；在线源偶尔全部失败时会短暂无声并自动重试。如需离线兜底，可在 Windows「设置 → 时间和语言 → 语音」添加英语语音包。',
+      warnGoogle: '⚠️ 当前浏览器只有 Google 联网英语语音（国内网络环境下可能无声），且已切换为「仅系统语音」。建议改回「🌐 在线优先」（不受影响），或换用 Microsoft Edge，或添加英语语音包。',
+      warnGoogleOnline: 'ℹ️ 系统语音里只有 Google 联网英语（国内可能无声），但当前为在线优先发音，不受影响；仅当在线源全部失败回退时才可能短暂无声。'
     },
     zh: {
       key: 'zh',
@@ -880,8 +882,8 @@
       startEmptyHint: '请先输入要默写的词语～',
       doneSpeech: '真棒！全部默写完成！',
       doneSpeechLang: 'zh',
-      warnNoSynth: '⚠️ 当前浏览器不支持语音合成，请用 Chrome / Edge / Safari 打开。',
-      warnNoVoice: '⚠️ 当前浏览器没找到中文发音引擎。在 Windows 上可到「设置 → 时间和语言 → 语音」添加中文语音包；手机端一般自带，无需处理。',
+      warnNoSynth: '⚠️ 当前浏览器不支持语音合成，语文模式无法报读中文，请用 Chrome / Edge / Safari 打开。（英语模式不受影响，可用在线真人发音）',
+      warnNoVoice: '⚠️ 当前浏览器没找到中文发音引擎，语文模式可能发音不准或无声。在线源暂不支持中文报读；在 Windows 上可到「设置 → 时间和语言 → 语音」添加中文语音包；手机端一般自带，无需处理。',
       warnGoogle: ''
     }
   };
@@ -923,6 +925,8 @@
   }
 
   // 语音引擎提示（按模式：英语模式关心英文引擎，语文模式关心中文引擎）
+  // 英语模式再按发音通道细分：在线优先时引擎缺失只是"无离线兜底"（软提示），
+  // 仅系统语音时才是硬伤（硬提示）
   function updateVoiceWarn() {
     var el = $('voiceWarn');
     if (!el) return;
@@ -933,8 +937,9 @@
       else el.style.display = 'none';
       return;
     }
-    if (!enVoice) { el.textContent = c.warnNoVoice; el.style.display = 'block'; }
-    else if (isGoogleNetworkVoice(enVoice)) { el.textContent = c.warnGoogle; el.style.display = 'block'; }
+    var online = state.enTTS !== 'system';
+    if (!enVoice) { el.textContent = online ? c.warnNoVoiceOnline : c.warnNoVoice; el.style.display = 'block'; }
+    else if (isGoogleNetworkVoice(enVoice)) { el.textContent = online ? c.warnGoogleOnline : c.warnGoogle; el.style.display = 'block'; }
     else el.style.display = 'none';
   }
 
@@ -1438,7 +1443,8 @@
   $('wordPreview').addEventListener('click', function (ev) {
     var btn = ev.target.closest('.pv-say');
     if (!btn || btn.disabled) return;
-    if (!synth) { updateVoiceWarn(); return; }
+    // 无语音合成的浏览器：英语模式在线发音可用（只需 Audio），其余情况给提示并拦截
+    if (!synth && !(appMode !== 'zh' && useOnlineEn())) { updateVoiceWarn(); return; }
     var entries = parseEntries($('wordInput').value);
     var e = entries[+btn.dataset.i];
     if (!e) return;
@@ -2403,6 +2409,15 @@
       if (!zhVoice) {
         if (!confirm('未检测到你设备上的中文语音引擎，将尝试用默认语音播报（可能发音不准）。\n仍要继续吗？')) return;
       }
+    }
+    // 开跑前兜底：无语音合成的浏览器，只有英语模式走在线发音才播得出声；
+    // 否则（语文模式 / 报中文 / 在线冷却中 / 已选仅系统语音）会全程无声还快速刷词
+    if (!synth && (appMode === 'zh' || state.broadcast === 'zh' || !useOnlineEn())) {
+      alert('当前浏览器不支持语音合成' +
+        (appMode !== 'zh' && state.broadcast !== 'zh' ? '，在线发音此刻也不可用（可能正在 30 秒冷却重试中，或已在设置里选「仅系统语音」）' : '') +
+        '，无法进行这场默写。\n\n请换用 Chrome / Edge / Safari' +
+        (appMode === 'zh' ? '，或先切到英语模式（支持在线真人发音）' : '') + '。');
+      return;
     }
     state.entries = entries;
     state.playOrder = entries.map(function (_, i) { return i; });
